@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Мира на летнем море</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body {
+    height:100%; overflow:hidden; background:#87ceeb;
+    font-family:-apple-system,"Segoe UI",Roboto,sans-serif;
+    touch-action:none; -webkit-user-select:none; user-select:none;
+  }
+  #game {
+    position:relative; width:100vw;
+    height:100vh; height:100dvh; height:var(--app-h, 100dvh);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  canvas { display:block; width:100%; height:100%; }
+  #hud {
+    position:absolute; top:12px; left:12px; right:12px;
+    display:flex; justify-content:space-between; color:#fff;
+    font-weight:700; font-size:18px; text-shadow:0 2px 6px #000;
+    pointer-events:none; z-index:5;
+  }
+  #overlay {
+    position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px;
+    background:rgba(10,30,60,.85); color:#fff; text-align:center; padding:20px; z-index:10;
+  }
+  #overlay h1 { font-size:26px; line-height:1.2; }
+  #overlay p { font-size:15px; opacity:.85; max-width:340px; }
+  #overlay button {
+    background:linear-gradient(135deg,#00bcd4,#26c6da); color:#fff; border:none;
+    padding:16px 34px; border-radius:14px; font-size:20px; font-weight:800;
+    cursor:pointer; box-shadow:0 8px 24px rgba(0,188,212,.5);
+  }
+  #overlay.hidden { display:none; }
+  #hint {
+    position:absolute; bottom:calc(16px + env(safe-area-inset-bottom));
+    left:0; right:0; text-align:center; color:#fff; opacity:.6;
+    font-size:13px; pointer-events:none; z-index:5;
+  }
+</style>
+</head>
+<body>
+<div id="game">
+  <canvas id="cv"></canvas>
+  <div id="hud">
+    <div>🏆 <span id="score">0</span></div>
+    <div>🍭 <span id="lollipops">0</span> &nbsp; 🥚 <span id="kinder">0</span> &nbsp; 🥟 <span id="pirozhki">0</span></div>
+  </div>
+  <div id="overlay">
+    <h1>🌊 Мира на летнем море</h1>
+    <p>Тапай / жми Пробел — прыжок (можно двойной!).<br>Прыгай через куличики 🏰, лови вкусняшки сверху!</p>
+    <button id="startBtn">ИГРАТЬ</button>
+  </div>
+  <div id="hint">Тап или Пробел — прыжок (двойной тоже!)</div>
+</div>
+
+<script>
+// ===== ФАЙЛЫ =====
+const MIRA_RUN = ["mira_run1.png","mira_run2.png","mira_run3.png"];
+const MIRA_JUMP = "mira_jump.png";
+const FOOD_GUY_IMG = "food_guy.png";
+const ARTIST_IMG   = "artist.png";
+const MUSIC_FILE   = "music.mp3";
+const EAT_SOUND    = "eat.mp3";
+const FALL_SOUND   = "fall.mp3";
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let W, H, DPR;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ===== ЗАГРУЗКА =====
+function loadImg(src) {
+  const img = new Image();
+  img._ready = false;
+  img.onload = () => { img._ready = true; };
+  img.onerror = () => { img._ready = false; console.warn("FAIL:", src); };
+  img.src = src;
+  if (img.complete && img.naturalWidth > 0) img._ready = true;
+  return img;
+}
+const miraRun = MIRA_RUN.map(loadImg);
+const miraJump = loadImg(MIRA_JUMP);
+const foodGuy = loadImg(FOOD_GUY_IMG);
+const artist = loadImg(ARTIST_IMG);
+
+// ===== АВТО-ХРОМАКЕЙ =====
+const cutCache = new Map();
+function cutout(img) {
+  if (!img || !img.complete || !img.naturalWidth) return null;
+  if (cutCache.has(img)) return cutCache.get(img);
+  try {
+    const c = document.createElement('canvas');
+    const w = img.naturalWidth, h = img.naturalHeight;
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d');
+    cx.drawImage(img, 0, 0);
+    const corners = [
+      cx.getImageData(0,0,1,1).data,
+      cx.getImageData(w-1,0,1,1).data,
+      cx.getImageData(0,h-1,1,1).data,
+      cx.getImageData(w-1,h-1,1,1).data
+    ];
+    if (corners[0][3] < 100) { cutCache.set(img, c); return c; }
+    const bg = {
+      r: (corners[0][0]+corners[1][0]+corners[2][0]+corners[3][0])/4,
+      g: (corners[0][1]+corners[1][1]+corners[2][1]+corners[3][1])/4,
+      b: (corners[0][2]+corners[1][2]+corners[2][2]+corners[3][2])/4
+    };
+    const data = cx.getImageData(0, 0, w, h);
+    const px = data.data;
+    const tol = 60;
+    for (let i = 0; i < px.length; i += 4) {
+      const dr = px[i]-bg.r, dg = px[i+1]-bg.g, db = px[i+2]-bg.b;
+      const dist = Math.sqrt(dr*dr+dg*dg+db*db);
+      if (dist < tol) px[i+3] = 0;
+      else if (dist < tol + 40) px[i+3] = Math.min(255, (dist - tol) * 6);
+    }
+    cx.putImageData(data, 0, 0);
+    cutCache.set(img, c);
+    return c;
+  } catch(e) { cutCache.set(img, img); return img; }
+}
+
+// ===== ЗВУКИ =====
+const music = new Audio(MUSIC_FILE); music.loop = true; music.volume = 0.35;
+const eatAudio = new Audio(EAT_SOUND); eatAudio.volume = 0.6; let eatOk = true; eatAudio.onerror = () => eatOk = false;
+const fallAudio = new Audio(FALL_SOUND); fallAudio.volume = 0.7; let fallOk = true; fallAudio.onerror = () => fallOk = false;
+
+let audioCtx, seaGain = null;
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+function startSeaAmbience() {
+  ensureAudio(); if (seaGain) return;
+  seaGain = audioCtx.createGain(); seaGain.gain.value = 0; seaGain.connect(audioCtx.destination);
+  seaGain.gain.linearRampToValueAtTime(0.04, audioCtx.currentTime + 1);
+  const bs = audioCtx.sampleRate * 2;
+  const nb = audioCtx.createBuffer(1, bs, audioCtx.sampleRate);
+  const d = nb.getChannelData(0);
+  for (let i = 0; i < bs; i++) d[i] = Math.random() * 2 - 1;
+  const noise = audioCtx.createBufferSource(); noise.buffer = nb; noise.loop = true;
+  const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500;
+  const ng = audioCtx.createGain(); ng.gain.value = 0.3;
+  const lfo = audioCtx.createOscillator(); lfo.frequency.value = 0.15;
+  const lfoGain = audioCtx.createGain(); lfoGain.gain.value = 0.15;
+  lfo.connect(lfoGain).connect(ng.gain); lfo.start();
+  noise.connect(f).connect(ng).connect(seaGain); noise.start();
+}
+function stopSeaAmbience() {
+  if (!seaGain) return;
+  seaGain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.4);
+  const old = seaGain; seaGain = null;
+  setTimeout(() => { try { old.disconnect(); } catch(e){} }, 500);
+}
+function synthEat() {
+  ensureAudio(); const t = audioCtx.currentTime;
+  for (let i = 0; i < 2; i++) {
+    const s = t + i * 0.11;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'square'; o.frequency.setValueAtTime(160 + Math.random() * 60, s);
+    o.frequency.exponentialRampToValueAtTime(70, s + 0.08);
+    g.gain.setValueAtTime(0.0001, s); g.gain.exponentialRampToValueAtTime(0.22, s + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, s + 0.09);
+    o.connect(g).connect(audioCtx.destination); o.start(s); o.stop(s + 0.1);
+  }
+  const bs = audioCtx.sampleRate * 0.15;
+  const buf = audioCtx.createBuffer(1, bs, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < bs; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / bs);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const f = audioCtx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 1800;
+  const g2 = audioCtx.createGain(); g2.gain.value = 0.15;
+  src.connect(f).connect(g2).connect(audioCtx.destination); src.start(t + 0.22);
+}
+function playEat() {
+  if (eatOk) { try { eatAudio.currentTime = 0; eatAudio.play().catch(() => synthEat()); return; } catch(e) { synthEat(); return; } }
+  synthEat();
+}
+function playMmm() {
+  ensureAudio(); const t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(240, t); o.frequency.exponentialRampToValueAtTime(150, t + 0.3);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.22, t + 0.05);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+  o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.4);
+}
+function synthFall() {
+  ensureAudio(); const t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'square'; o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(55, t + 0.55);
+  g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+  o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.65);
+  const notes = [392, 349, 311, 261];
+  notes.forEach((fq, i) => {
+    const s = t + i * 0.22;
+    const oo = audioCtx.createOscillator(), gg = audioCtx.createGain();
+    oo.type = 'triangle'; oo.frequency.setValueAtTime(fq, s);
+    gg.gain.setValueAtTime(0.0001, s); gg.gain.exponentialRampToValueAtTime(0.25, s + 0.03);
+    gg.gain.exponentialRampToValueAtTime(0.0001, s + 0.32);
+    oo.connect(gg).connect(audioCtx.destination); oo.start(s); oo.stop(s + 0.34);
+  });
+}
+function playFall() {
+  if (fallOk) { try { fallAudio.currentTime = 0; fallAudio.play().catch(() => synthFall()); return; } catch(e) { synthFall(); return; } }
+  synthFall();
+}
+
+// ===== СОСТОЯНИЕ =====
+const G = {
+  running: false, dead: false, score: 0, lollipops: 0, kinder: 0, pirozhki: 0,
+  speed: 5.5, baseSpeed: 5.5, boostT: 0, artistShown: false,
+  player: { x:0, y:0, w:66, h:104, vy:0, onGround:true, jumpsLeft:2, cryT:0, happyT:0, state:'run', animT:0 },
+  obstacles: [], bonuses: [], clouds: [], waves: [], seagulls: [],
+  spawnT: 0, bonusT: 0, time: 0, popup: null, artistPopup: null
+};
+function groundY() { return H - 75; }
+const JUMP_V = -17.5;
+const GRAVITY = 40;
+const DOUBLE_JUMP_V = -15;
+
+function reset() {
+  G.running = true; G.dead = false; G.score = 0; G.lollipops = 0; G.kinder = 0; G.pirozhki = 0;
+  G.speed = G.baseSpeed; G.time = 0; G.boostT = 0; G.artistShown = false;
+  G.obstacles = []; G.bonuses = []; G.spawnT = 0; G.bonusT = 0; G.popup = null; G.artistPopup = null;
+  const p = G.player;
+  p.w = Math.min(74, W * 0.145);
+  p.h = p.w * 1.55;
+  p.x = W * 0.16;
+  p.y = groundY() - p.h;
+  p.vy = 0; p.onGround = true; p.jumpsLeft = 2; p.cryT = 0; p.happyT = 0;
+  p.state = 'run'; p.animT = 0;
+
+  G.clouds = [];
+  for (let i = 0; i < 6; i++) G.clouds.push({ x: Math.random()*W, y: 40+Math.random()*100, s: 0.5+Math.random()*0.8, v: 0.2+Math.random()*0.4 });
+  G.waves = [];
+  for (let i = 0; i < 30; i++) G.waves.push({ x: Math.random()*W, y: H*0.55 + Math.random()*H*0.2, len: 20+Math.random()*40, sp: 0.5+Math.random() });
+  G.seagulls = [];
+  for (let i = 0; i < 4; i++) G.seagulls.push({ x: Math.random()*W, y: 60+Math.random()*80, s: 0.8+Math.random()*0.5, v: 0.3+Math.random()*0.3 });
+
+  try { music.currentTime = 0; music.play().catch(() => {}); } catch(e) {}
+  startSeaAmbience(); updateHUD();
+}
+function updateHUD() {
+  document.getElementById('score').textContent = Math.floor(G.score);
+  document.getElementById('lollipops').textContent = G.lollipops;
+  document.getElementById('kinder').textContent = G.kinder;
+  document.getElementById('pirozhki').textContent = G.pirozhki;
+}
+
+function jump() {
+  if (!G.running || G.dead) return;
+  const p = G.player;
+  if (p.jumpsLeft > 0) {
+    if (p.onGround) p.vy = JUMP_V;
+    else p.vy = DOUBLE_JUMP_V;
+    p.onGround = false;
+    p.jumpsLeft--;
+    p.state = 'jump';
+  }
+}
+window.addEventListener('keydown', e => { if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); jump(); } });
+cv.addEventListener('pointerdown', jump);
+
+function spawnObstacle() {
+  const size = 40 + Math.random() * 16;
+  G.obstacles.push({ x: W + 40, w: size * 0.9, h: size * 0.6, y: groundY() - size * 0.6 });
+}
+function spawnBonus() {
+  const r = Math.random(); let type = 'lollipop';
+  if (r < 0.4) type = 'lollipop';
+  else if (r < 0.7) type = 'kinder';
+  else type = 'pirozhok';
+  const size = 42;
+  const minY = Math.max(150, groundY() - 260);
+  const maxY = groundY() - 110;
+  G.bonuses.push({ x: W + 40, y: minY + Math.random() * (maxY - minY), w: size, h: size, type });
+}
+
+function showFoodPopup() { G.popup = { img: foodGuy, text: 'Урааа!', t: 0, dur: 1.6 }; }
+function triggerArtistPopup() { G.artistPopup = { img: artist, text: 'Молодец!', t: 0, dur: 2.6 }; }
+
+function drawBackground() {
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#4fc3f7');
+  sky.addColorStop(0.5, '#81d4fa');
+  sky.addColorStop(0.65, '#b3e5fc');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+
+  const sx = W * 0.85, sy = H * 0.12, sr = Math.min(W, H) * 0.07;
+  const sg = ctx.createRadialGradient(sx, sy, sr*0.3, sx, sy, sr*2);
+  sg.addColorStop(0, 'rgba(255,250,150,0.95)'); sg.addColorStop(1, 'rgba(255,250,150,0)');
+  ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(sx, sy, sr*2, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff59d'; ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI*2); ctx.fill();
+
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  G.clouds.forEach(c => {
+    ctx.beginPath(); ctx.arc(c.x, c.y, 30*c.s, 0, Math.PI*2);
+    ctx.arc(c.x + 28*c.s, c.y + 6*c.s, 24*c.s, 0, Math.PI*2);
+    ctx.arc(c.x - 28*c.s, c.y + 8*c.s, 20*c.s, 0, Math.PI*2); ctx.fill();
+  });
+
+  G.seagulls.forEach(g => {
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 2.5;
+    const wx = g.x, wy = g.y, ws = 12 * g.s;
+    ctx.beginPath();
+    ctx.moveTo(wx - ws, wy);
+    ctx.quadraticCurveTo(wx - ws/2, wy - ws/2, wx, wy);
+    ctx.quadraticCurveTo(wx + ws/2, wy - ws/2, wx + ws, wy);
+    ctx.stroke();
+  });
+
+  const seaY = H * 0.55;
+  const seaG = ctx.createLinearGradient(0, seaY, 0, H);
+  seaG.addColorStop(0, '#0288d1');
+  seaG.addColorStop(0.5, '#0277bd');
+  seaG.addColorStop(1, '#01579b');
+  ctx.fillStyle = seaG; ctx.fillRect(0, seaY, W, H - seaY);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 3;
+  G.waves.forEach(w => {
+    ctx.beginPath();
+    ctx.moveTo(w.x, w.y);
+    ctx.quadraticCurveTo(w.x + w.len/2, w.y - 8, w.x + w.len, w.y);
+    ctx.stroke();
+  });
+
+  const beachY = H * 0.85;
+  const beachG = ctx.createLinearGradient(0, beachY, 0, H);
+  beachG.addColorStop(0, '#ffe0a3');
+  beachG.addColorStop(1, '#ffcc80');
+  ctx.fillStyle = beachG; ctx.fillRect(0, beachY, W, H - beachY);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.beginPath();
+  ctx.moveTo(0, beachY);
+  for (let x = 0; x <= W; x += 20) {
+    ctx.lineTo(x, beachY + Math.sin(x * 0.05 + G.time * 3) * 4);
+  }
+  ctx.lineTo(W, beachY + 14);
+  ctx.lineTo(0, beachY + 14);
+  ctx.closePath(); ctx.fill();
+
+  for (let i = 0; i < 12; i++) {
+    const px = (i * 173 + 40) % W;
+    const py = beachY + 30 + (i % 3) * 18;
+    ctx.fillStyle = i % 2 ? '#fff3e0' : '#ffccbc';
+    ctx.beginPath(); ctx.ellipse(px, py, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+  }
+
+  ctx.fillStyle = '#e53935'; ctx.fillRect(0, groundY(), W, 4);
+}
+
+function drawPlayer() {
+  const p = G.player, bob = p.onGround ? Math.sin(G.time * 12) * 2 : 0;
+  const px = p.x, py = p.y + bob, cx = px + p.w/2;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.ellipse(cx, groundY() + 4, p.w * 0.45, 8, 0, 0, Math.PI * 2); ctx.fill();
+
+  let img = null;
+  if (p.state === 'jump' && miraJump._ready) img = miraJump;
+  else {
+    const idx = Math.floor(p.animT * 12) % 3;
+    img = miraRun[idx] && miraRun[idx]._ready ? miraRun[idx] : miraRun.find(i => i._ready);
+  }
+
+  if (img) {
+    const cut = cutout(img);
+    if (cut) {
+      const iw = cut.width, ih = cut.height;
+      const ratio = Math.min(p.w / iw, p.h / ih);
+      const dw = iw * ratio, dh = ih * ratio;
+      const dx = px + (p.w - dw) / 2;
+      const dy = py + (p.h - dh) / 2;
+      ctx.drawImage(cut, dx, dy, dw, dh);
+    }
+  } else {
+    ctx.fillStyle = '#ff80ab';
+    ctx.beginPath(); ctx.roundRect(px, py, p.w, p.h, 14); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.roundRect(px, py, p.w, p.h, 14); ctx.stroke();
+  }
+
+  if (p.cryT > 0) {
+    ctx.fillStyle = '#4fc3f7';
+    for (let i = 0; i < 3; i++) {
+      const t = (G.time * 4 + i) % 1;
+      ctx.beginPath(); ctx.arc(cx - 10 - i*5, py + p.h*0.22 + t*34, 4*(1-t), 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + 10, py + p.h*0.22 + t*34, 4*(1-t), 0, Math.PI*2); ctx.fill();
+    }
+  }
+  if (p.happyT > 0) {
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 20px Arial'; ctx.textAlign = 'center';
+    ctx.shadowColor = '#e53935'; ctx.shadowBlur = 10;
+    ctx.fillText('МММ!', cx, py - 12); ctx.shadowBlur = 0;
+  }
+}
+
+function drawObstacles() {
+  G.obstacles.forEach(o => {
+    const cx = o.x + o.w/2, baseY = o.y + o.h;
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath(); ctx.ellipse(cx, baseY, o.w * 0.55, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e6b87a';
+    ctx.beginPath();
+    ctx.moveTo(o.x, baseY);
+    ctx.lineTo(o.x + o.w, baseY);
+    ctx.lineTo(o.x + o.w * 0.7, o.y + o.h * 0.2);
+    ctx.lineTo(o.x + o.w * 0.3, o.y + o.h * 0.2);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.ellipse(cx, o.y + o.h * 0.2, o.w * 0.25, o.h * 0.18, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ff5252';
+    ctx.beginPath(); ctx.arc(cx - o.w*0.12, o.y + o.h * 0.12, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#4fc3f7';
+    ctx.beginPath(); ctx.arc(cx + o.w*0.1, o.y + o.h * 0.15, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffd54f';
+    ctx.beginPath(); ctx.arc(cx, o.y + o.h * 0.25, 3, 0, Math.PI * 2); ctx.fill();
+  });
+}
+
+function drawBonuses() {
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  G.bonuses.forEach(b => {
+    const cx = b.x + b.w/2, cy = b.y + b.h/2 + Math.sin(G.time*3 + b.x)*6;
+    ctx.save(); ctx.translate(cx, cy);
+    let e = '🍭'; if (b.type === 'kinder') e = '🥚'; if (b.type === 'pirozhok') e = '🥟';
+    ctx.font = `${b.h*0.95}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+    ctx.fillText(e, 0, 0); ctx.restore();
+  });
+}
+
+function drawFoodPopup(dt) {
+  if (!G.popup) return; G.popup.t += dt; const pr = G.popup;
+  if (pr.t > pr.dur) { G.popup = null; return; }
+  const k = pr.t / pr.dur, alpha = k > 0.8 ? (1 - k) / 0.2 : 1;
+  const size = Math.min(W * 0.22, 100);
+  const x = (W - size) / 2, y = 52;
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath(); ctx.roundRect(x - 6, y - 6, size + 12, size + 34, 12); ctx.fill();
+  if (pr.img && pr.img._ready) {
+    ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, size, size, 10); ctx.clip();
+    const ir = pr.img.naturalWidth / pr.img.naturalHeight;
+    let dw = size, dh = size, dx = x, dy = y;
+    if (ir > 1) { dw = size * ir; dx = x - (dw - size)/2; }
+    else { dh = size / ir; dy = y - (dh - size)/2; }
+    ctx.drawImage(pr.img, dx, dy, dw, dh); ctx.restore();
+  } else {
+    ctx.fillStyle = '#333'; ctx.beginPath(); ctx.roundRect(x, y, size, size, 10); ctx.fill();
+  }
+  ctx.fillStyle = '#ffd54f'; ctx.font = `900 ${Math.max(12, size*0.16)}px Arial`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(pr.text, x + size/2, y + size + 18);
+  ctx.restore();
+}
+function drawArtistPopup(dt) {
+  if (!G.artistPopup) return; G.artistPopup.t += dt; const pr = G.artistPopup;
+  if (pr.t > pr.dur) { G.artistPopup = null; return; }
+  const k = pr.t / pr.dur, scale = k < 0.15 ? k / 0.15 : 1, alpha = k > 0.85 ? (1 - k) / 0.15 : 1;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, W, H);
+  const size = Math.min(W * 0.45, H * 0.32) * scale;
+  const x = (W - size)/2, y = (H - size)/2 - 20;
+  if (pr.img && pr.img._ready) {
+    ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, size, size, 18); ctx.clip();
+    const ir = pr.img.naturalWidth / pr.img.naturalHeight;
+    let dw = size, dh = size, dx = x, dy = y;
+    if (ir > 1) { dw = size * ir; dx = x - (dw - size)/2; }
+    else { dh = size / ir; dy = y - (dh - size)/2; }
+    ctx.drawImage(pr.img, dx, dy, dw, dh); ctx.restore();
+  } else {
+    ctx.fillStyle = '#222'; ctx.beginPath(); ctx.roundRect(x, y, size, size, 18); ctx.fill();
+  }
+  ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.roundRect(x, y, size, size, 18); ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.font = `900 ${Math.max(16, size*0.11)}px Arial`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.shadowColor = '#e53935'; ctx.shadowBlur = 14;
+  ctx.fillText(pr.text, W/2, y + size + 30); ctx.restore();
+}
+
+function rectsHit(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+let last = 0;
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - last) / 1000 || 0); last = ts;
+  if (G.running && !G.dead) {
+    G.time += dt; G.score += dt * 5; G.speed = G.baseSpeed + Math.min(4, G.score / 400);
+    G.player.animT += dt;
+    if (G.boostT > 0) G.boostT -= dt;
+
+    G.clouds.forEach(c => { c.x -= G.speed * c.v * dt * 30; if (c.x < -60) { c.x = W + 60; c.y = 40 + Math.random()*100; } });
+    G.waves.forEach(w => { w.x -= (G.speed * 0.4 + w.sp) * dt * 30; if (w.x + w.len < 0) { w.x = W + 20; w.y = H*0.55 + Math.random()*H*0.2; } });
+    G.seagulls.forEach(g => { g.x -= (G.speed * 0.6 + g.v) * dt * 30; if (g.x < -40) { g.x = W + 40; g.y = 60 + Math.random()*80; } });
+
+    const p = G.player;
+    p.vy += GRAVITY * dt; p.y += p.vy;
+    const gy = groundY() - p.h;
+    if (p.y >= gy) { p.y = gy; p.vy = 0; p.onGround = true; p.jumpsLeft = 2; p.state = 'run'; }
+    else p.state = 'jump';
+    if (p.cryT > 0) p.cryT -= dt; if (p.happyT > 0) p.happyT -= dt;
+
+    G.spawnT -= dt;
+    if (G.spawnT <= 0) {
+      spawnObstacle();
+      G.spawnT = Math.max(0.9, 1.9 - G.speed * 0.08) + Math.random()*0.5;
+    }
+    G.bonusT -= dt;
+    if (G.bonusT <= 0) { spawnBonus(); G.bonusT = 1.8 + Math.random()*1.4; }
+
+    const spd = G.boostT > 0 ? G.speed * 1.25 : G.speed;
+    G.obstacles.forEach(o => o.x -= spd * 60 * dt);
+    G.obstacles = G.obstacles.filter(o => o.x + o.w > -20);
+    G.bonuses.forEach(b => b.x -= spd * 60 * dt);
+    G.bonuses = G.bonuses.filter(b => b.x + b.w > -20);
+
+    for (const o of G.obstacles) {
+      if (rectsHit(p, o)) {
+        G.dead = true; p.cryT = 3; playFall(); stopSeaAmbience(); music.pause(); showGameOver(); break;
+      }
+    }
+    for (let i = G.bonuses.length - 1; i >= 0; i--) {
+      const b = G.bonuses[i];
+      if (rectsHit(p, b)) {
+        if (b.type === 'lollipop') { G.lollipops++; G.score += 10; }
+        else if (b.type === 'kinder') { G.kinder++; G.score += 10; }
+        else { G.pirozhki++; G.score += 15; G.boostT = 1.5; }
+        G.player.happyT = 0.7; playMmm(); playEat(); showFoodPopup(); G.bonuses.splice(i, 1);
+        if (!G.artistShown && Math.floor(G.score) >= 100) { G.artistShown = true; triggerArtistPopup(); }
+      }
+    }
+    updateHUD();
+  } else if (G.dead) {
+    G.player.cryT -= dt; G.obstacles.forEach(o => o.x -= 0.5);
+  }
+  drawBackground();
+  drawBonuses();
+  drawObstacles();
+  drawPlayer();
+  drawFoodPopup(dt);
+  drawArtistPopup(dt);
+  if (G.dead) { ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fillRect(0, 0, W, H); }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+const overlay = document.getElementById('overlay');
+document.getElementById('startBtn').addEventListener('click', () => {
+  overlay.classList.add('hidden'); ensureAudio(); reset(); music.play().catch(() => {});
+});
+function showGameOver() {
+  setTimeout(() => {
+    overlay.querySelector('h1').innerHTML = '😢 Мира упала!';
+    overlay.querySelector('p').innerHTML =
+      `Счёт: <b>${Math.floor(G.score)}</b><br>🍭 ${G.lollipops} &nbsp; 🥚 ${G.kinder} &nbsp; 🥟 ${G.pirozhki}`;
+    document.getElementById('startBtn').textContent = 'ЕЩЁ РАЗ';
+    overlay.classList.remove('hidden'); music.pause();
+  }, 1400);
+}
+</script>
+</body>
+</html>
